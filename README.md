@@ -111,9 +111,8 @@ Dentro de cada serviço, o código é agrupado **por funcionalidade de negócio*
 
 - **Alta coesão:** tudo o que diz respeito a "pedido" está em `pedido/`. Para entender ou alterar uma
   regra, abre-se um único pacote.
-- **Baixo acoplamento e encapsulamento:** classes de infraestrutura são *package-private* (adaptadores
-  JPA, controllers, DTOs). Outra feature só enxerga o que é deliberadamente público (domínio e casos de
-  uso).
+- **Baixo acoplamento:** cada feature reúne seu controller, DTOs, service, repository e entidades. As
+  dependências entre features são poucas e explícitas (por exemplo, `rastreio/` consulta `pedido/`).
 - **O código "grita" o negócio** (*Screaming Architecture*): a estrutura de pastas comunica o que o
   sistema faz.
 - **Caminho natural para extração:** se uma feature crescer, ela já é uma unidade isolada e pode virar um
@@ -146,7 +145,7 @@ Cada feature segue a divisão mais comum em projetos Spring:
 | **UUID** gerado no construtor da entidade | A identidade não depende do banco; IDs não colidem entre serviços |
 | **Controle otimista** (`@Version`) em `Pedido` e `ItemEstoque` | Impede a corrida "atendente altera enquanto a produção inicia" e duas reservas simultâneas do mesmo saldo (HTTP 409) |
 | **Timeouts nos clientes HTTP** (`spring.http.clients`: conexão 2 s, leitura 10 s) | Quando um serviço cai, quem o chama falha rápido (503) em vez de ficar preso no timeout do sistema operacional |
-| **Problem Details (RFC 9457)** | Erros padronizados: 404 (não encontrado), 422 (regra de negócio), 409 (concorrência), 503 (serviço dependente indisponível) |
+| **Problem Details (RFC 9457)** | Erros padronizados: 400 (dados inválidos), 404 (não encontrado), 422 (regra de negócio), 409 (concorrência), 503 (serviço dependente indisponível) |
 | **Sem módulo "common" compartilhado** | Microsserviços não compartilham código de domínio. As poucas classes utilitárias (`RegraNegocioException`, handler) são duplicadas de propósito para manter a autonomia de cada serviço |
 | **Snapshot de preço/custo no item do pedido** | Mudanças futuras no catálogo não alteram pedidos já fechados nem distorcem a análise de lucro |
 
@@ -296,7 +295,7 @@ classDiagram
     }
     class ContaReceber {
         <<Entity>>
-        +registrarPagamento(valor, forma)
+        +registrarPagamento(valor, forma, observacao)
         +liberadaParaEntrega()
     }
     class Pagamento
@@ -320,7 +319,7 @@ classDiagram
   linha homologada do Spring Cloud)
 - **PostgreSQL 17** · **Flyway** · **Hibernate 7**
 - **springdoc-openapi 3** (Swagger UI em cada serviço)
-- **JUnit 5 + AssertJ** (testes de domínio) · **Maven** (wrapper incluso) · **Docker Compose**
+- **JUnit 6 (Jupiter) + AssertJ** (testes de domínio, versões gerenciadas pelo Spring Boot 4.1) · **Maven** (wrapper incluso) · **Docker Compose**
 
 ---
 
@@ -522,9 +521,9 @@ Todos acessíveis pelo gateway com o prefixo `/api` (ex.: `GET http://localhost:
 
 | Serviço | Método e caminho | Descrição |
 |---|---|---|
-| cadastro | `POST/GET /clientes`, `GET/PUT/DELETE /clientes/{id}` | CRUD de clientes (DELETE = inativar) |
+| cadastro | `POST /clientes` · `GET /clientes?nome=` · `GET/PUT/DELETE /clientes/{id}` | CRUD de clientes (DELETE = inativar) |
 | cadastro | `POST/GET /insumos`, `GET/PUT/DELETE /insumos/{id}` | CRUD de insumos |
-| cadastro | `POST/GET /produtos`, `GET/PUT/DELETE /produtos/{id}` | Catálogo + ficha técnica + custo estimado |
+| cadastro | `POST /produtos` · `GET /produtos?categoria=` · `GET/PUT/DELETE /produtos/{id}` | Catálogo + ficha técnica + custo estimado |
 | pedido | `POST /pedidos` · `GET /pedidos?status=&clienteId=` · `GET /pedidos/{id}` | Registro e consulta |
 | pedido | `PUT /pedidos/{id}` | Alteração (somente antes da produção) |
 | pedido | `POST /pedidos/{id}/reprocessamento-insumos` | Nova tentativa de reserva |
@@ -532,8 +531,8 @@ Todos acessíveis pelo gateway com o prefixo `/api` (ex.: `GET http://localhost:
 | pedido | `GET /rastreio/{codigo}` | Rastreio público (atendimento, site e WhatsApp) |
 | estoque | `POST/GET /estoque` · `GET/PUT /estoque/{insumoId}` · `GET /estoque/alertas` | Saldos e alertas de mínimo |
 | estoque | `POST /estoque/{insumoId}/entradas` · `GET /estoque/{insumoId}/movimentacoes` | Entradas e auditoria |
-| estoque | `GET /solicitacoes-compra?status=&pedidoId=` · `POST /solicitacoes-compra/{id}/recebimento` | Demandas de compra |
-| produção | `GET /producao/fila` · `GET /producao/ordens/pedido/{pedidoId}` · `POST /producao/ordens/{id}/inicio` · `/conclusao` · `/retrabalhos` | Chão de fábrica |
+| estoque | `GET /solicitacoes-compra?status=&pedidoId=` · `POST /solicitacoes-compra/{id}/recebimento` · `/cancelamento` | Demandas de compra |
+| produção | `GET /producao/fila` · `GET /producao/ordens/{id}` · `GET /producao/ordens/pedido/{pedidoId}` · `POST /producao/ordens/{id}/inicio` · `/conclusao` · `/retrabalhos` | Chão de fábrica |
 | financeiro | `GET /financeiro/contas?status=` · `GET /financeiro/contas/pedido/{pedidoId}` | Contas a receber |
 | financeiro | `POST /financeiro/contas/pedido/{pedidoId}/pagamentos` | Sinal / parcela / quitação |
 | financeiro | `GET /financeiro/lucratividade?inicio=&fim=` | Margem por categoria de produto |
@@ -542,7 +541,7 @@ Endpoints de **integração interna** (chamados entre serviços): `POST /estoque
 `POST /estoque/reservas/{pedidoId}/consumo`, `DELETE /estoque/reservas/{pedidoId}`, `POST /producao/ordens`,
 `DELETE /producao/ordens/pedido/{pedidoId}`, `POST /pedidos/{id}/inicio-producao`,
 `POST /pedidos/{id}/conclusao-producao`, `POST /financeiro/contas`, `PUT /financeiro/contas/pedido/{id}/itens`,
-`GET /financeiro/contas/pedido/{id}/situacao`.
+`GET /financeiro/contas/pedido/{id}/situacao`, `DELETE /financeiro/contas/pedido/{id}`.
 
 ---
 
